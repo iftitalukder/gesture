@@ -1,0 +1,149 @@
+Model Training Roadmap
+This roadmap outlines the model training process based on the provided PyTorch code, detailing the steps to train and fine-tune a series of models for image classification using knowledge distillation (KD) techniques. The process involves training a teacher model, a student model, and a lightweight TinyCNNv4 model with progressive optimization and fine-tuning.
+1. Teacher Model Training
+The first stage involves training a large, pre-trained MobileNetV3-Large model as the teacher to achieve high accuracy on the dataset.
+
+Dataset Preparation:
+
+Load dataset using datasets.ImageFolder with images resized to 96x96.
+Apply data augmentation: random rotation (30°), horizontal flip, color jitter (brightness/contrast 0.3), and random affine transformations.
+Normalize images with mean [0.485, 0.456, 0.406] and std [0.229, 0.224, 0.225].
+Split dataset: 80% training, 20% validation.
+Use WeightedRandomSampler to balance classes based on counts [201, 206, 201, 201, 204].
+
+
+Model Setup:
+
+Use pre-trained mobilenet_v3_large with ImageNet weights.
+Modify classifier: Linear(960, 1280) -> Hardswish -> Dropout(0.2) -> Linear(1280, 5) for 5 classes.
+Move model to GPU (cuda).
+
+
+Training:
+
+Optimizer: Adam with learning rate 1e-4.
+Loss: CrossEntropyLoss with weights [2.0, 2.0, 1.0, 1.0, 1.0] to boost "hello" and "help" classes.
+Train for 15 epochs, computing training loss and per-class validation accuracy each epoch.
+Save model weights as teacher_g.pth.
+
+
+
+2. Student Model Training with Knowledge Distillation
+The second stage trains a smaller MobileNetV3-Small model as a student, guided by the teacher model using a custom knowledge distillation loss.
+
+Dataset Preparation:
+
+Same as teacher: 96x96 images, identical augmentations, normalization, and class balancing with WeightedRandomSampler.
+
+
+Model Setup:
+
+Load teacher (mobilenet_v3_large) from teacher_g.pth, set to evaluation mode.
+Initialize student (mobilenet_v3_small) with ImageNet weights.
+Modify student classifier: Linear(576, 1024) -> Hardswish -> Dropout(0.2) -> Linear(1024, 5).
+Move both models to GPU.
+
+
+Knowledge Distillation Loss:
+
+Use DebiasedKDLoss with temperature T=8.0, alpha 0.9, and focal gamma 3.0.
+Combines KL-divergence (soft targets) scaled by T^2 and focal-weighted cross-entropy loss.
+Adjusts KD loss based on teacher confidence to reduce bias.
+
+
+Training:
+
+Optimizer: Adam with learning rate 1e-3.
+Train for 20 epochs, computing training loss and per-class validation accuracy.
+Save student weights as student_fixed.pth.
+
+
+
+3. TinyCNNv4 Training with Knowledge Distillation
+The third stage trains a lightweight TinyCNNv4 model (~700KB) using the student model as the teacher, aiming for efficiency while maintaining accuracy.
+
+Dataset Preparation:
+
+Resize images to 64x64 with RandomResizedCrop (scale 0.8-1.0).
+Apply augmentations: random affine (20°, 0.1 translation, 10° shear), horizontal flip, color jitter (brightness/contrast 0.4), and normalization [0.5, 0.5, 0.5].
+Split dataset: 80% training, 20% validation.
+Use WeightedRandomSampler with class weights based on training set distribution.
+
+
+Model Setup:
+
+Load teacher (mobilenet_v3_small) from student_fixed.pth, set to evaluation mode.
+Define TinyCNNv4:
+Conv layers: 3->32->64->128 with batch normalization and ReLU.
+Depthwise separable convolutions: dw4(128, groups=128) -> pw4(128), dw_extra(128, groups=128) -> pw_extra(128), dw(128, groups=128) -> pw(192).
+Squeeze-and-Excitation (SE) block with reduction ratio 4.
+Global average pooling, dropout (0.5), and final Linear(192, 5).
+
+
+Move model to GPU.
+
+
+Knowledge Distillation Loss:
+
+Use KDLoss with temperature T=3.0 and alpha 0.5.
+Combines KL-divergence (soft targets) scaled by T^2 and cross-entropy loss.
+
+
+Training:
+
+Optimizer: Adam with learning rate 1e-3 and weight decay 1e-4.
+Scheduler: ReduceLROnPlateau (factor 0.5, patience 3) based on validation loss.
+Train for 50 epochs, computing training loss, validation loss, overall accuracy, and per-class validation accuracy.
+Save weights as tinycnn_v4_1mb.pth.
+
+
+
+4. TinyCNNv4 Fine-Tuning
+The final stage fine-tunes TinyCNNv4 to improve performance, with slight modifications to the training setup.
+
+Dataset Preparation:
+
+Same as stage 3, but reorder transforms: ToTensor first, then normalization, followed by augmentations including RandomErasing (p=0.3).
+Verify dataset integrity by checking image loading and class distribution.
+Double sampling weight for "peace" class to address potential imbalance.
+
+
+Model Setup:
+
+Load teacher (mobilenet_v3_small) from student_fixed.pth.
+Load TinyCNNv4 from tinycnn_v4_1mb.pth or start from scratch if loading fails.
+Increase dropout to 0.6 for regularization.
+Move model to GPU.
+
+
+Knowledge Distillation Loss:
+
+Use KDLoss with temperature T=5.0 and alpha 0.5.
+
+
+Training:
+
+Optimizer: Adam with learning rate 1e-4 and weight decay 1e-4.
+Scheduler: ReduceLROnPlateau (factor 0.5, patience 3).
+Train for 20 epochs, computing training loss, validation loss, overall accuracy, and per-class validation accuracy.
+Save weights as tinycnn_v4_finetuned.pth.
+
+
+
+Summary
+
+Stage 1: Train MobileNetV3-Large (teacher) for high accuracy, saved as teacher_g.pth.
+Stage 2: Train MobileNetV3-Small (student) with debiased KD, saved as student_fixed.pth.
+Stage 3: Train TinyCNNv4 with KD from MobileNetV3-Small, saved as tinycnn_v4_1mb.pth.
+Stage 4: Fine-tune TinyCNNv4 with enhanced augmentations and adjusted KD, saved as tinycnn_v4_finetuned.pth.
+
+This progressive approach ensures a balance between model accuracy and efficiency, leveraging knowledge distillation to transfer performance from larger to smaller models.
+
+
+
+Teacher Model (Stage 1): Uses "dataset/".
+Student Model (Stage 2): Uses "dataset/".
+TinyCNNv4 Training (Stage 3): Uses "dataset/".
+TinyCNNv4 Fine-Tuning (Stage 4): Uses "dataset/".
+"Processes" Directory: Not referenced in any stage. All data is loaded from "dataset/".
+data augmentation was applied during training in all stages of the model training process outlined in the provided code
